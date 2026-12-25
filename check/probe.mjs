@@ -13,6 +13,7 @@ const STEPS = [
   ...(process.env.KEYCMD ? [{ name: "the refresh key (F5) on /firm/today", js: "history.pushState({}, '', '/firm/today?s=key'); report('key', 'F5')", want: "/firm/today" }] : []),
   { name: "link that opens /firm/ask in a new window", js: "window.open('/firm/ask?s=5', '_blank', 'noopener')", want: "/firm/ask" },
   { name: "round by /auth to /firm", js: "location.replace('/auth?redirect=%2Ffirm')", want: "/auth" },
+  { name: "app page marked for the browser", js: "location.assign('/firm/connectors?in=browser')", want: "/firm/connectors", refuse: true },
   { name: "website page /pricing", js: "location.assign('/pricing')", want: "/pricing", refuse: true },
 ];
 const page = () => `<!doctype html><meta charset=utf-8><title>Vero check</title><body>step ${step}<script>

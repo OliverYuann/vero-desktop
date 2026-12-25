@@ -17,7 +17,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          npm i --no-save --prefix check puppeteer-core@24.43.1
           mkdir old new
           gh release download v1.1.0 -R "$GITHUB_REPOSITORY" -p '*setup.exe' -D old
           gh run download "$(cat check/RUN_ID)" -R "$GITHUB_REPOSITORY" -n vero-desktop-windows-x64 -D new || echo "no new build yet"
@@ -54,4 +53,13 @@ jobs:
             node check/probe.mjs 8123 > probe-$v.txt 2>&1 & P=$!
             sleep 1; VERO_APP_URL=http://127.0.0.1:8123 "$BIN" > app-$v.log 2>&1 & A=$!
             wait $P || true; cat probe-$v.txt; tail -5 app-$v.log; kill $A || true; sleep 2
+            for m in "$v-site-as-it-is" "$v-site-with-the-fix list"; do
+              node check/live.mjs 8140 $m & P=$!
+              sleep 1; VERO_APP_URL=http://127.0.0.1:8140 "$BIN" > app-$v.log 2>&1 & A=$!
+              sleep 9; mkdir -p shots; screencapture -x "shots/${m%% *}.png" || true
+              wait $P || true; kill $A || true; sleep 2
+            done
           done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots-mac, path: shots, if-no-files-found: ignore, retention-days: 3 }
