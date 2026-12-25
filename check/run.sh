@@ -2,7 +2,7 @@
 # run.sh <exe> <label>: the window's own rules, then a sign-in on the public site
 EXE="$1"; L="$2"
 cat > key.ps1 <<'P'
-$w = New-Object -ComObject WScript.Shell; $null = $w.AppActivate((Get-Process vero-desktop | Where-Object MainWindowTitle | Select-Object -First 1).Id); Start-Sleep -Milliseconds 400; $w.SendKeys('{F5}')
+$w = New-Object -ComObject WScript.Shell; $null = $w.AppActivate((Get-Process vero-desktop | Where-Object MainWindowTitle | Select-Object -First 1).Id); Start-Sleep -Milliseconds 400; $w.SendKeys('{TAB}'); Start-Sleep -Milliseconds 200; $w.SendKeys('{F5}')
 P
 export KEYCMD="powershell -ExecutionPolicy Bypass -File key.ps1"
 node check/probe.mjs 8123 > probe.txt 2>&1 & P=$!

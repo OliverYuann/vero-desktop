@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          npm i --no-save --prefix check playwright-core@1.56.1
+          npm i --no-save --prefix check puppeteer-core@24.43.1
           mkdir old new
           gh release download v1.1.0 -R "$GITHUB_REPOSITORY" -p '*setup.exe' -D old
           gh run download "$(cat check/RUN_ID)" -R "$GITHUB_REPOSITORY" -n vero-desktop-windows-x64 -D new || echo "no new build yet"
