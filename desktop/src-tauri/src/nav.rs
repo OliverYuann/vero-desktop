@@ -307,13 +307,16 @@ pub fn is_in_app_path(path: &str) -> bool {
 }
 
 /// Should this URL render inside a Vero window, or be handed to the OS?
-/// Two gates: the origin, then — on the app origin only — the path.
+/// Two gates: the origin, then — on the app origin only — the path. A page of
+/// the app marked `?in=browser` is handed over too: connecting Google or Slack
+/// has to start and end in one browser (src/components/firm/connectors.tsx).
 pub fn renders_in_app_with(url: &Url, origin: &Url) -> bool {
     if !is_app_url_with(url, origin) {
         return false;
     }
     if is_on_app_origin_with(url, origin) {
-        return is_in_app_path(url.path());
+        return is_in_app_path(url.path())
+            && !url.query_pairs().any(|(k, v)| k == "in" && v == "browser");
     }
     // tauri.localhost, tauri://, about:blank|srcdoc, an app-minted blob: —
     // the app's own local surface, never the website.
@@ -1004,6 +1007,15 @@ mod tests {
         // A plain-http prod link is a web page like any other: the browser
         // gets it, and upgrades it.
         assert!(may_hand_off("http://www.verostocks.com/dashboard").is_some());
+    }
+
+    #[test]
+    fn a_page_marked_for_the_browser_is_handed_over() {
+        let origin = Url::parse("https://www.verostocks.com/").unwrap();
+        let at = |p: &str| Url::parse(&format!("https://www.verostocks.com{p}")).unwrap();
+        assert!(!renders_in_app_with(&at("/firm/connectors?in=browser"), &origin));
+        assert!(renders_in_app_with(&at("/firm/connectors"), &origin));
+        assert!(renders_in_app_with(&at("/firm/connectors?connected=gmail"), &origin));
     }
 
     #[test]
