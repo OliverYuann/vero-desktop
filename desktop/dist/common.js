@@ -9,7 +9,8 @@
 //   watchlist: { items: Quote[] } | Quote[]
 //   alerts:    { items: Alert[] } | Alert[]
 //   events:    { items: Event[] } | Event[]
-//   Quote = { symbol, name?, price?, changePct? }   (changePct in percent: 1.25 = +1.25%)
+//   Quote = { symbol, name?, price?, changePct?, asOf? } (changePct in percent: 1.25 = +1.25%;
+//           asOf = that row's own close time, older than the rest for a thin name)
 //   Alert = { id?, title, symbol?, at?, severity? ("high"|"medium"|"low") }
 //   Event = { title, symbol?, at?, kind? }
 
@@ -62,6 +63,7 @@
       name: str(o.name || o.company || o.companyName, 60),
       price: num(o.price ?? o.last ?? o.close ?? o.c),
       changePct: num(o.changePct ?? o.change_pct ?? o.changePercent ?? o.change_percent ?? o.pct ?? o.dp),
+      asOf: when(o.asOf || o.as_of),
     };
   }
 
@@ -102,20 +104,25 @@
     const [ws, wl, al, ev] = await Promise.all(["workspace", "watchlist", "alerts", "events"].map(readCache));
     const pick = (fromWs, own, keys) => {
       const a = ws ? list(ws.data && ws.data[fromWs], keys) : [];
-      if (a.length) return { rows: a, as_of: ws.as_of };
-      if (own) return { rows: list(own.data, keys), as_of: own.as_of };
-      return { rows: [], as_of: null };
+      if (a.length) return { rows: a, as_of: ws.as_of, saved_at: ws.saved_at };
+      if (own) return { rows: list(own.data, keys), as_of: own.as_of, saved_at: own.saved_at };
+      return { rows: [], as_of: null, saved_at: null };
     };
     const w = pick("watchlist", wl, ["items", "quotes", "rows"]);
     const a = pick("alerts", al, ["items", "alerts", "rows"]);
     const e = pick("events", ev, ["items", "events", "rows"]);
     const stamps = [w.as_of, a.as_of, e.as_of].map(when).filter(Boolean);
     const asOf = stamps.length ? new Date(Math.max(...stamps.map((d) => d.getTime()))) : null;
+    // When the web app last wrote it (the shell stamps saved_at), which can be
+    // much later than the prices' own close time.
+    const saves = [w.saved_at, a.saved_at, e.saved_at].map(when).filter(Boolean);
+    const savedAt = saves.length ? new Date(Math.max(...saves.map((d) => d.getTime()))) : null;
     const snap = {
       watchlist: w.rows.map(quote).filter(Boolean).slice(0, 40),
       alerts: a.rows.map(alert).filter(Boolean),
       events: e.rows.map(event).filter(Boolean),
       asOf,
+      savedAt,
     };
     snap.any = snap.watchlist.length + snap.alerts.length + snap.events.length > 0;
     return snap;
@@ -150,6 +157,17 @@
     return sameDay(d, now) ? fmtTime.format(d) : `${fmtDate.format(d)}, ${fmtTime.format(d)}`;
   }
 
+  /** "today, 9:12 AM" / "yesterday, 9:12 AM" / "Dec 3, 1:00 PM". */
+  function savedLabel(d) {
+    if (!d) return "";
+    const now = new Date();
+    const y = new Date(now);
+    y.setDate(now.getDate() - 1);
+    if (sameDay(d, now)) return `today, ${fmtTime.format(d)}`;
+    if (sameDay(d, y)) return `yesterday, ${fmtTime.format(d)}`;
+    return `${fmtDate.format(d)}, ${fmtTime.format(d)}`;
+  }
+
   function shortWhen(d) {
     if (!d) return "";
     const now = new Date();
@@ -171,12 +189,20 @@
 
   function renderWatchlist(ul, rows) {
     ul.replaceChildren();
+    /* A thin name (BRK.A trades on IEX only now and then) can carry an older
+       close than the rest: that row says which day its price is from. A row
+       with no price at all says so instead of showing bare dashes. */
+    const days = rows.map((q) => q.asOf).filter(Boolean);
+    const newest = days.length ? new Date(Math.max(...days.map((d) => d.getTime()))) : null;
     for (const q of rows) {
       const li = el("li", "row click");
       li.tabIndex = 0;
       const lead = el("span", "lead");
       lead.append(el("span", "sym", q.symbol));
-      if (q.name) lead.append(el("span", "name", q.name));
+      if (q.price == null) lead.append(el("span", "name", "No price yet"));
+      else if (q.asOf && newest && !sameDay(q.asOf, newest)) {
+        lead.append(el("span", "name", `Close ${fmtDate.format(q.asOf)}`));
+      } else if (q.name) lead.append(el("span", "name", q.name));
       li.append(lead);
       li.append(el("span", "price num muted", q.price == null ? "—" : fmtPrice.format(q.price)));
       const c = q.changePct;
@@ -228,6 +254,7 @@
     todaysAlerts,
     upcomingEvents,
     asOfLabel,
+    savedLabel,
     renderWatchlist,
     renderAlerts,
     renderEvents,

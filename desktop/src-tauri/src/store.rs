@@ -29,13 +29,31 @@ pub struct CacheEntry {
     pub saved_at: String,
 }
 
+/// B-144: the temp file's bytes are flushed to disk (`sync_all`) BEFORE the
+/// rename, and on Unix the directory entry after it. Without the first, a
+/// power cut could leave the renamed file empty (the rename reached the disk,
+/// the data had not), and settings silently reset to the defaults.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    // Persist the rename itself. Best effort: Windows cannot open a directory
+    // this way, and NTFS's rename (MoveFileEx) is already journaled.
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
 }
 
 pub fn cache_path(data_dir: &Path, kind: CacheKind) -> PathBuf {
@@ -92,11 +110,24 @@ pub struct Settings {
     pub tray: bool,
 }
 
+/// The global shortcut a NEW install starts with (B-068, bug sweep 2026-11-22).
+///
+/// It used to be Alt+Space, which is the window menu on Windows (and on GNOME
+/// and many other Linux window managers), so Vero took that menu away from
+/// every other app while it ran — and on macOS Option+Space types a
+/// non-breaking space. Ctrl+Shift+Space (Cmd+Shift+Space on macOS) is not a
+/// system shortcut on Windows, macOS or the common Linux desktops.
+///
+/// Existing users keep whatever `settings.json` holds: `#[serde(default)]`
+/// only fills a MISSING field from here, so a saved hotkey (including a saved
+/// Alt+Space) is never rewritten. Takes effect with the next desktop build.
+pub const DEFAULT_HOTKEY: &str = "CmdOrCtrl+Shift+Space";
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             launch_at_login: false,
-            global_hotkey: "Alt+Space".into(),
+            global_hotkey: DEFAULT_HOTKEY.into(),
             notifications: true,
             tray: true,
         }
@@ -108,10 +139,21 @@ pub fn settings_path(config_dir: &Path) -> PathBuf {
 }
 
 pub fn load_settings(config_dir: &Path) -> Settings {
-    std::fs::read(settings_path(config_dir))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    let path = settings_path(config_dir);
+    let Ok(bytes) = std::fs::read(&path) else {
+        return Settings::default(); // first run: no file yet
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            // B-144: say so instead of resetting silently.
+            eprintln!(
+                "[vero] settings file unreadable ({e}); using defaults: {}",
+                path.display()
+            );
+            Settings::default()
+        }
+    }
 }
 
 pub fn save_settings(config_dir: &Path, s: &Settings) -> Result<(), String> {
@@ -207,6 +249,20 @@ mod tests {
     }
 
     #[test]
+    fn atomic_write_replaces_and_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!("vero-atomic-test-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        write_atomic(&path, b"{\"a\":1}").unwrap();
+        write_atomic(&path, b"{\"a\":2}").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"a\":2}");
+        assert!(!path.with_extension("tmp").exists());
+        // An unreadable settings file falls back to the defaults (B-144 logs it).
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(load_settings(&dir).global_hotkey, DEFAULT_HOTKEY);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn web_flags_default_off_and_round_trip() {
         let dir = std::env::temp_dir().join(format!("vero-flags-test-{}", std::process::id()));
         assert!(!load_web_flags(&dir).popout_v2, "a missing file means off");
@@ -222,6 +278,26 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"tray":false}"#).unwrap();
         assert!(!s.tray);
         assert!(!s.launch_at_login, "launch at login must default OFF");
-        assert_eq!(s.global_hotkey, "Alt+Space");
+        assert_eq!(s.global_hotkey, DEFAULT_HOTKEY);
+    }
+
+    #[test]
+    fn default_hotkey_is_not_a_system_shortcut() {
+        // B-068: Alt+Space is the Windows / Linux window menu.
+        assert_ne!(Settings::default().global_hotkey, "Alt+Space");
+        assert_eq!(Settings::default().global_hotkey, "CmdOrCtrl+Shift+Space");
+        // It must parse as a real shortcut, or it would never register.
+        let parsed: Result<tauri_plugin_global_shortcut::Shortcut, _> = DEFAULT_HOTKEY.parse();
+        assert!(parsed.is_ok(), "default hotkey must parse: {parsed:?}");
+    }
+
+    #[test]
+    fn saved_hotkey_is_kept_including_the_old_default() {
+        // Existing users keep what they have: a saved value is never replaced.
+        for saved in ["Alt+Space", "Ctrl+Alt+V", ""] {
+            let json = format!(r#"{{"global_hotkey":"{saved}","tray":true}}"#);
+            let s: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(s.global_hotkey, saved);
+        }
     }
 }

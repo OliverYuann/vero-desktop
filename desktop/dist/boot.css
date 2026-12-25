@@ -57,6 +57,43 @@ body {
   opacity: 0.9;
 }
 
+/* SKELETON PLACEHOLDERS while Vero opens (index.html #skeleton,
+   #skeleton-plain). Calm: a slow breathe on the bars, no spinner, no glow,
+   no accent colour. Reduced motion stops it (vero.css). */
+.skel-rows {
+  display: grid;
+  padding: 0 0 8px;
+}
+.skel-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px 52px;
+  gap: 10px;
+  align-items: center;
+  padding: 0 14px;
+}
+.skel-row .skeleton {
+  margin: 10px 0;
+}
+.skel-row .skeleton.n {
+  width: 100%;
+}
+.skeleton.w30 {
+  width: 30%;
+}
+.skel .skeleton {
+  animation: vero-skel-breathe 1.8s ease-in-out infinite;
+}
+@keyframes vero-skel-breathe {
+  50% {
+    opacity: 0.55;
+  }
+}
+.skel-card {
+  display: grid;
+  width: min(360px, 100vw - 32px);
+  padding: 8px 0;
+}
+
 .foot {
   display: flex;
   flex-direction: column;
@@ -74,7 +111,8 @@ body {
 }
 .actions[hidden],
 .grid[hidden],
-.blank[hidden] {
+.blank[hidden],
+.foot p:empty {
   display: none;
 }
 

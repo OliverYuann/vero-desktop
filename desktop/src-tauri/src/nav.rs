@@ -29,50 +29,69 @@ const PROD_HOSTS: &[&str] = &["www.verostocks.com", "verostocks.com"];
 /// Windows uses `http://tauri.localhost/`; macOS and Linux use `tauri://`.
 const LOCAL_HOST: &str = "tauri.localhost";
 
-/// The only paths on the app origin that render **inside** a Vero window.
+/// The public website: the only paths on the app origin that do NOT render
+/// inside a Vero window. They open in the default browser instead.
 ///
-/// The app is the sign-in screen, the legal pages it links to, and the
-/// authenticated product. Everything else is a website, and websites belong in
-/// a browser — anything not on this list is handed to the default browser
-/// rather than blocked. An ALLOW-list, not a block-list: a marketing page added
-/// next month opens in the browser by default. Matching is segment-aware (see
-/// `is_in_app_path`), so `/news` does not also admit `/newsletter`.
-pub const IN_APP_PATHS: &[&str] = &[
-    // Sign-in and everything reachable from it.
-    "/auth",
-    "/forgot-password",
-    "/reset-password",
-    // Legal — linked from sign-in and from each other.
-    "/terms",
-    "/privacy",
-    "/cookies",
-    "/disclaimer",
-    // The authenticated product — one entry per top-level route under
-    // `src/routes/_authenticated/` (checked 2026-11-21).
-    "/account",
-    "/admin",
-    "/alerts",
-    "/article",
-    "/asset",
-    "/assistant",
-    "/company",
-    "/dashboard",
-    "/earnings",
-    "/forecast",
-    "/fundamentals",
-    "/live",
-    "/news",
-    "/notifications",
-    "/onboarding",
-    "/popout",
-    "/portfolio",
-    "/scorecard",
-    "/settings",
-    "/thesis",
-    "/tools",
-    "/upgrade",
-    "/watchlist",
+/// Up to 1.1.x this was the other way round, a list of the app's own screens,
+/// so every page Vero added later (the whole firm workspace, `/firm`) was
+/// refused by apps already installed. An installed app can't be told about a
+/// new page, so the page it doesn't know has to be the one that opens: a new
+/// marketing page showing inside the window costs little, a missing app page
+/// locks people out. Matching is segment-aware (see `is_in_app_path`), so
+/// `/firms` says nothing about `/firm`.
+///
+/// Kept equal to `WEBSITE_PATHS` in src/lib/installed-app.ts, and every route
+/// of the site is in one list or the other: e2e/unit/installed-app.test.ts.
+pub const WEBSITE_PATHS: &[&str] = &[
+    "/",
+    "/.well-known",
+    "/about",
+    "/agents",
+    "/ai-investing-assistant",
+    "/ai-stock-news-summary",
+    "/api",
+    "/authors",
+    "/blog",
+    "/careers",
+    "/compare",
+    "/contact",
+    "/data-sources",
+    "/demo",
+    "/download",
+    "/earnings-analysis",
+    "/faq",
+    "/firms",
+    "/how-sources-are-checked",
+    "/how-vero-works",
+    "/investment-thesis-tracker",
+    "/learn",
+    "/lens-preview",
+    "/llms-full.txt",
+    "/llms.txt",
+    "/lp",
+    "/mobile-kit",
+    "/models",
+    "/og-card",
+    "/onboarding-preview",
+    "/orb-preview",
+    "/press",
+    "/preview",
+    "/pricing",
+    "/product",
+    "/pv4-kit",
+    "/resources",
+    "/sec-filing-summaries",
+    "/security",
+    "/sitemap",
+    "/sitemap.xml",
+    "/stock-alerts",
+    "/stocks",
 ];
+
+/// Told to the page as `__VERO_DESKTOP_NAV__`: this shell opens every page but
+/// the website's. Without it the page assumes the 1.1.x list and goes round by
+/// `/auth` (src/lib/desktop/full-load.ts).
+pub const NAV_RULES: u32 = 2;
 
 /// The custom URL scheme. The authoritative copy is
 /// `plugins.deep-link.desktop.schemes` in tauri.conf.json, which is what the
@@ -211,9 +230,11 @@ pub fn is_on_app_origin_with(url: &Url, origin: &Url) -> bool {
     };
     let host = host.to_ascii_lowercase();
     if origin_is_prod(origin) {
-        // Production keeps its historical behaviour: either prod host, http or
-        // https (the apex redirect is the reason).
-        return PROD_HOSTS.contains(&host.as_str());
+        // Either production host (the apex 308-redirects to www), but ONLY
+        // over https: a cleartext page must never render under the app's
+        // title bar (B-150). An `http://` link to the site is handed to the
+        // browser instead, which upgrades it.
+        return url.scheme() == "https" && PROD_HOSTS.contains(&host.as_str());
     }
     url.scheme() == origin.scheme()
         && Some(host.as_str()) == origin.host_str()
@@ -235,9 +256,40 @@ pub fn is_app_url_with(url: &Url, origin: &Url) -> bool {
             }
             is_on_app_origin_with(url, origin)
         }
-        // Inert or internal: the custom protocol serving dist/, plus the
-        // schemes a page uses on itself. Never hand these to the OS.
-        "tauri" | "about" | "blob" | "data" | "javascript" => true,
+        // The custom protocol serving dist/, and `javascript:` (runs in the
+        // page that already holds it; no new document).
+        "tauri" | "javascript" => true,
+        // B-142: only the two empty/inline documents the app uses itself —
+        // `about:blank` and an iframe's `about:srcdoc` (the agent e-mail
+        // preview). Any other `about:` page is not ours.
+        "about" => matches!(url.path(), "blank" | "srcdoc"),
+        // B-142: a `blob:` URL carries the origin of the page that minted it
+        // (`blob:https://www.verostocks.com/<uuid>`). Only blobs minted by
+        // the app itself (exports and downloads) — never one from elsewhere.
+        "blob" => blob_creator_is_app(url, origin),
+        // B-142: the app never navigates any frame to `data:`, and a `data:`
+        // document is page-made content that would sit under the native
+        // title bar. Not rendered, and `may_hand_off` drops it.
+        "data" => false,
+        _ => false,
+    }
+}
+
+/// The page that created a `blob:` URL is on the app origin or the local
+/// bundle. (The navigation hook cannot tell a frame from the main window, so
+/// this is decided by what the URL is, not where it opens.)
+fn blob_creator_is_app(url: &Url, origin: &Url) -> bool {
+    let Ok(inner) = Url::parse(url.path()) else {
+        return false;
+    };
+    match inner.scheme() {
+        "http" | "https" => {
+            inner
+                .host_str()
+                .is_some_and(|h| h.eq_ignore_ascii_case(LOCAL_HOST))
+                || is_on_app_origin_with(&inner, origin)
+        }
+        "tauri" => true,
         _ => false,
     }
 }
@@ -246,11 +298,11 @@ pub fn is_app_url_with(url: &Url, origin: &Url) -> bool {
 pub fn is_in_app_path(path: &str) -> bool {
     let path = path.trim_end_matches('/').to_ascii_lowercase();
     let path = if path.is_empty() { "/" } else { path.as_str() };
-    IN_APP_PATHS.iter().any(|allowed| {
-        path == *allowed
+    !WEBSITE_PATHS.iter().any(|site| {
+        path == *site
             || path
-                .strip_prefix(allowed)
-                .is_some_and(|rest| rest.starts_with('/'))
+                .strip_prefix(site)
+                .is_some_and(|rest| *site != "/" && rest.starts_with('/'))
     })
 }
 
@@ -263,13 +315,38 @@ pub fn renders_in_app_with(url: &Url, origin: &Url) -> bool {
     if is_on_app_origin_with(url, origin) {
         return is_in_app_path(url.path());
     }
-    // tauri.localhost, tauri://, about:blank, blob:, data: — the app's own
-    // local surface, never the website.
+    // tauri.localhost, tauri://, about:blank|srcdoc, an app-minted blob: —
+    // the app's own local surface, never the website.
     true
 }
 
 pub fn renders_in_app(url: &Url) -> bool {
     renders_in_app_with(url, app_origin())
+}
+
+// ── Handing a URL to the operating system ───────────────────────────────────
+
+/// May this URL be handed to the OS opener (default browser / mail client)?
+/// Returns the parsed URL to open, or `None` to drop it.
+///
+/// SECURITY: the OS opener launches whatever handler is registered for a
+/// scheme, and a page in the window chooses the URL. `file:`, `smb:`,
+/// `ms-msdt:`, `search-ms:`, `ms-settings:`, `x-apple.systempreferences:`…
+/// would let a link or script on that page start local programs (B-017). So
+/// this is an ALLOW-list: web pages, e-mail links, and our own `vero://` deep
+/// links (the OS routes those straight back to this app, where
+/// `resolve_deep_link` validates them). Everything else is dropped.
+///
+/// `app::hand_off` calls this for every hand-off, so no caller can skip it.
+pub fn may_hand_off(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw.trim()).ok()?;
+    // The parser lower-cases the scheme, so `HTTPS:` and `MailTo:` match too.
+    let ok = match url.scheme() {
+        "http" | "https" => url.host_str().is_some_and(|h| !h.is_empty()),
+        "mailto" => !url.path().is_empty(),
+        s => s == SCHEME,
+    };
+    ok.then_some(url)
 }
 
 /// Is this URL one of OUR local pages (boot page / tray), not the website?
@@ -291,7 +368,7 @@ pub fn is_local_page(url: &Url) -> bool {
 /// Rules: printable ASCII only, ≤ `PATH_MAX_LEN`, starts with exactly one `/`
 /// (so never `//host`), no backslashes; joined ONTO the app origin rather than
 /// parsed on its own; the result must still be on that origin and on the
-/// `IN_APP_PATHS` allow-list.
+/// not a public website page (`WEBSITE_PATHS`).
 pub fn validate_app_path_with(path: &str, origin: &Url) -> Result<String, String> {
     if path.is_empty() || path.len() > PATH_MAX_LEN {
         return Err("path: length".into());
@@ -635,7 +712,7 @@ mod tests {
         );
     }
 
-    // ── The in-app path allow-list ──────────────────────────────────────────
+    // ── App pages and website pages ──────────────────────────────────────────
 
     #[test]
     fn app_screens_render_in_the_window() {
@@ -651,6 +728,15 @@ mod tests {
             "https://www.verostocks.com/upgrade/complete",
             "https://www.verostocks.com/portfolio",
             "https://www.verostocks.com/settings/memory",
+            "https://www.verostocks.com/firm",
+            "https://www.verostocks.com/firm/company/NVDA?tab=thesis",
+            "https://www.verostocks.com/firm/meet?call=1",
+            "https://www.verostocks.com/workspace/join?token=abc",
+            "https://www.verostocks.com/work",
+            "https://www.verostocks.com/advisors/signup?step=1",
+            "https://www.verostocks.com/m/home",
+            // A page added after this app was installed.
+            "https://www.verostocks.com/a-page-from-next-year",
             "https://verostocks.com/dashboard",
         ] {
             assert!(in_app(url), "{url} should render in-app");
@@ -678,6 +764,8 @@ mod tests {
             "https://www.verostocks.com/faq",
             "https://www.verostocks.com/careers",
             "https://www.verostocks.com/download",
+            "https://www.verostocks.com/firms",
+            "https://www.verostocks.com/firms/how-it-works",
         ] {
             assert!(!in_app(url), "{url} should be handed to the browser");
         }
@@ -688,9 +776,10 @@ mod tests {
         assert!(in_app("https://www.verostocks.com/news"));
         assert!(in_app("https://www.verostocks.com/news/"));
         assert!(in_app("https://www.verostocks.com/news/item-1"));
-        assert!(!in_app("https://www.verostocks.com/newsletter"));
         assert!(!in_app("https://www.verostocks.com/authors/oliver"));
-        assert!(!in_app("https://www.verostocks.com/toolsmith"));
+        assert!(!in_app("https://www.verostocks.com/FAQ/"));
+        assert!(in_app("https://www.verostocks.com/firm"));
+        assert!(!in_app("https://www.verostocks.com/firms"));
     }
 
     #[test]
@@ -818,9 +907,107 @@ mod tests {
         assert!(v(&format!("/company/{}", "a".repeat(PATH_MAX_LEN))).is_err());
     }
 
+    // ── Hand-off to the OS (B-017) ──────────────────────────────────────────
+
+    #[test]
+    fn web_mail_and_vero_links_may_be_handed_to_the_os() {
+        for ok in [
+            "https://www.verostocks.com/pricing",
+            "https://example.com/a?b=c#d",
+            "http://example.com/",
+            "HTTPS://Example.com/",
+            "mailto:support@verostocks.com",
+            "mailto:support@verostocks.com?subject=Hi",
+            "vero://stock/NVDA",
+            "VERO://assistant?q=hi",
+        ] {
+            assert!(may_hand_off(ok).is_some(), "{ok} should be handed off");
+        }
+    }
+
+    #[test]
+    fn local_handler_schemes_are_never_handed_to_the_os() {
+        for bad in [
+            "file:///etc/passwd",
+            "file://server/share/payload.exe",
+            "FILE:///C:/Windows/System32/calc.exe",
+            "smb://attacker.example.com/share",
+            "ms-msdt:/id PCWDiagnostic /skip force",
+            r"search-ms:query=x&crumb=location:\\attacker\share",
+            "ms-settings:privacy",
+            "ms-officecmd:{}",
+            "x-apple.systempreferences:com.apple.preference.security",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "blob:https://www.verostocks.com/0d2f",
+            "about:blank",
+            "tel:+15555550100",
+            "ftp://example.com/x",
+            "steam://run/1",
+            "intent://x#Intent;end",
+            "mailto:",
+            "",
+            "   ",
+            "not a url",
+            "//example.com/protocol-relative",
+        ] {
+            assert!(may_hand_off(bad).is_none(), "{bad:?} must not reach the OS");
+        }
+    }
+
+    // ── Page-made documents under the title bar (B-142) ──────────────────────
+
+    #[test]
+    fn data_documents_never_render_in_the_window() {
+        assert!(!in_app("data:text/html,<form>Sign in to Vero</form>"));
+        assert!(!in_app("data:text/html;base64,PGgxPmhpPC9oMT4="));
+        assert!(!in_app("data:image/svg+xml,<svg/>"));
+    }
+
+    #[test]
+    fn only_app_minted_blobs_render() {
+        assert!(in_app("blob:https://www.verostocks.com/0d2f-11"));
+        assert!(in_app("blob:https://verostocks.com/0d2f-11"));
+        assert!(in_app("blob:http://tauri.localhost/0d2f-11"));
+        assert!(in_app("blob:tauri://localhost/0d2f-11"));
+        assert!(!in_app("blob:https://evil.example.com/0d2f-11"));
+        assert!(!in_app("blob:http://www.verostocks.com/0d2f-11"));
+        assert!(!in_app("blob:null/0d2f-11"));
+        assert!(!in_app("blob:0d2f-11"));
+        let dev = local();
+        assert!(renders_in_app_with(
+            &Url::parse("blob:http://127.0.0.1:8080/0d2f").unwrap(),
+            &dev
+        ));
+    }
+
+    #[test]
+    fn only_blank_and_srcdoc_about_pages_render() {
+        assert!(in_app("about:blank"));
+        assert!(in_app("about:srcdoc"));
+        assert!(!in_app("about:config"));
+        assert!(!in_app("about:flags"));
+    }
+
+    // ── Production over cleartext (B-150) ───────────────────────────────────
+
+    #[test]
+    fn production_hosts_render_in_app_over_https_only() {
+        assert!(in_app("https://www.verostocks.com/dashboard"));
+        assert!(in_app("https://verostocks.com/dashboard"));
+        assert!(!in_app("http://www.verostocks.com/dashboard"));
+        assert!(!in_app("http://verostocks.com/auth"));
+        assert!(!is_on_app_origin_with(
+            &Url::parse("http://www.verostocks.com/").unwrap(),
+            &prod()
+        ));
+        // A plain-http prod link is a web page like any other: the browser
+        // gets it, and upgrades it.
+        assert!(may_hand_off("http://www.verostocks.com/dashboard").is_some());
+    }
+
     #[test]
     fn popout_ticker_window_renders_in_app() {
         assert!(is_in_app_path("/popout/ticker/NVDA"));
-        assert!(!is_in_app_path("/popoutx"));
     }
 }

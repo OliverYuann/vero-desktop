@@ -51,9 +51,11 @@ const NOTIFICATION_CLICK_WINDOW: Duration = Duration::from_secs(5 * 60);
 fn marker_script(kind: &str) -> String {
     format!(
         "window.__VERO_DESKTOP__ = true;window.__VERO_DESKTOP_WINDOW__ = {kind:?};\
+window.__VERO_DESKTOP_NAV__ = {rules};\
 (function(){{function mark(){{try{{var d=document.documentElement;d.setAttribute('data-vero-desktop','');\
 d.setAttribute('data-vero-desktop-window',{kind:?});}}catch(e){{}}}}\
-mark();document.addEventListener('readystatechange',mark);}})();"
+mark();document.addEventListener('readystatechange',mark);}})();",
+        rules = nav::NAV_RULES,
     )
 }
 
@@ -150,9 +152,27 @@ pub fn reveal<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Hand a URL to the user's default browser.
+/// Hand a URL to the user's default browser (or mail client).
+///
+/// The ONLY path to the OS opener. `nav::may_hand_off` allows http, https,
+/// mailto and our own `vero://`; anything else (`file:`, `ms-msdt:`,
+/// `search-ms:`, …) is dropped and logged, so a page in the window can never
+/// start a local handler (B-017).
 pub fn hand_off<R: Runtime>(app: &AppHandle<R>, url: &str) {
-    if let Err(err) = app.opener().open_url(url, None::<&str>) {
+    let Some(url) = nav::may_hand_off(url) else {
+        // Log the scheme only: the rest is page-controlled and may carry tokens.
+        let scheme: String = url
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(32)
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            .collect();
+        eprintln!("[vero] blocked hand-off of a '{scheme}:' URL to the OS");
+        return;
+    };
+    if let Err(err) = app.opener().open_url(url.as_str(), None::<&str>) {
         eprintln!("[vero] could not open {url} in the system browser: {err}");
     }
 }
@@ -958,7 +978,8 @@ pub fn desktop_set_settings<R: Runtime>(
     settings: Option<Settings>,
 ) -> Result<Settings, String> {
     let d = desk(&app);
-    let mut next = d.settings.lock().unwrap().clone();
+    let prev = d.settings.lock().unwrap().clone();
+    let mut next = prev.clone();
     if let Some(s) = settings {
         next = s;
     }
@@ -976,10 +997,20 @@ pub fn desktop_set_settings<R: Runtime>(
     }
     next.global_hotkey = validate::hotkey(&next.global_hotkey)?;
 
+    // B-145: all or nothing. Each side effect that ran is undone if a later
+    // step fails, so the system never differs from the saved settings.
     apply_hotkey(&app, &next.global_hotkey)?;
-    apply_autostart(&app, next.launch_at_login)?;
+    if let Err(e) = apply_autostart(&app, next.launch_at_login) {
+        let _ = apply_hotkey(&app, &prev.global_hotkey);
+        return Err(e);
+    }
     apply_tray_visibility(&app, next.tray);
-    store::save_settings(&config_dir(&app)?, &next)?;
+    if let Err(e) = config_dir(&app).and_then(|dir| store::save_settings(&dir, &next)) {
+        let _ = apply_hotkey(&app, &prev.global_hotkey);
+        let _ = apply_autostart(&app, prev.launch_at_login);
+        apply_tray_visibility(&app, prev.tray);
+        return Err(e);
+    }
     *d.settings.lock().unwrap() = next.clone();
     Ok(next)
 }
@@ -1008,9 +1039,21 @@ pub struct Probe {
     app_origin: String,
 }
 
-/// Boot page: is the app origin reachable? (HEAD, 2.5 s timeout, on a worker
-/// thread.) If so, the main window navigates to it right away. Called by the
-/// boot page on load and then every 30 s ONLY while the page is visible — the
+/// The launch probe's HEAD timeout. Short, so an online launch opens fast.
+const PROBE_TIMEOUT_MS: u64 = 2500;
+
+/// The HEAD timeout for one probe. The boot page asks for a longer one on its
+/// quick retries after a failed launch probe: a cold Windows start can need
+/// more than 2.5 s for DNS + TLS (Dec 4 2026). Clamped to 1-8 s.
+fn probe_timeout(requested: Option<u64>) -> Duration {
+    Duration::from_millis(requested.unwrap_or(PROBE_TIMEOUT_MS).clamp(1000, 8000))
+}
+
+/// Boot page: is the app origin reachable? (HEAD, 2.5 s timeout unless the
+/// page asks for another, on a worker thread.) If so, the main window
+/// navigates to it right away. Called by the boot page on load, on a few quick
+/// retries after a failed launch probe, after a navigation that did not leave
+/// the page, and every 30 s while offline ONLY while the page is visible. The
 /// shell itself runs no timers.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn desktop_probe<R: Runtime>(
@@ -1018,6 +1061,7 @@ pub async fn desktop_probe<R: Runtime>(
     window: tauri::WebviewWindow<R>,
     go: Option<bool>,
     force: Option<bool>,
+    timeout_ms: Option<u64>,
 ) -> Result<Probe, String> {
     require_local(&window)?;
     if window.label() != "main" {
@@ -1042,7 +1086,8 @@ pub async fn desktop_probe<R: Runtime>(
         });
     }
     let probe_url = origin.join(START_PATH).map_err(|e| e.to_string())?;
-    let online = tauri::async_runtime::spawn_blocking(move || probe(&probe_url))
+    let timeout = probe_timeout(timeout_ms);
+    let online = tauri::async_runtime::spawn_blocking(move || probe(&probe_url, timeout))
         .await
         .unwrap_or(false);
 
@@ -1074,10 +1119,10 @@ pub async fn desktop_probe<R: Runtime>(
     })
 }
 
-fn probe(url: &Url) -> bool {
+fn probe(url: &Url, timeout: Duration) -> bool {
     let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
     let mut cfg = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_millis(2500)))
+        .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .max_redirects(0);
     if loopback {
@@ -1136,5 +1181,18 @@ pub fn desktop_debug_report(text: String) {
     if cfg!(debug_assertions) {
         let t: String = text.chars().take(4000).collect();
         eprintln!("[vero:selftest] {t}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_timeout_defaults_to_the_fast_launch_value_and_is_clamped() {
+        assert_eq!(probe_timeout(None), Duration::from_millis(2500));
+        assert_eq!(probe_timeout(Some(5000)), Duration::from_millis(5000));
+        assert_eq!(probe_timeout(Some(0)), Duration::from_millis(1000));
+        assert_eq!(probe_timeout(Some(600_000)), Duration::from_millis(8000));
     }
 }

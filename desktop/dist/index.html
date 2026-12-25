@@ -10,17 +10,19 @@
   <body>
     <!--
       Vero boot page. LOCAL: bundled into the app, no network dependencies,
-      strict CSP (tauri.conf.json app.security.csp). It paints the cached
-      workspace snapshot immediately, asks the shell to probe the app origin,
-      and is replaced by the real app the moment it answers. Offline, it stays
-      here and retries every 30 s while visible.
+      strict CSP (tauri.conf.json app.security.csp). It paints calm skeleton
+      placeholders at once, asks the shell to probe the app origin, and is
+      replaced by the real app the moment it answers. A failed probe is
+      retried quickly (1, 2, 4 s); only then does it show the saved snapshot,
+      labelled as saved and not live, and retry every 30 s while visible.
+      Every "Opening" has a watchdog (boot.js), so it can never hang there.
     -->
     <div class="drag" data-tauri-drag-region></div>
     <header class="top">
       <div class="island" id="island" data-state="connecting" role="status" aria-live="polite">
         <img src="vero-mark.png" alt="" />
         <span class="dot" aria-hidden="true"></span>
-        <span id="status"><strong>Vero</strong> · Connecting…</span>
+        <span id="status">Connecting to Vero…</span>
       </div>
     </header>
 
@@ -43,9 +45,52 @@
       </div>
     </main>
 
-    <main id="blank" class="blank">
+    <!-- Placeholders while Vero opens: the workspace's shape when this
+         computer has a saved workspace, a single card otherwise (signed out,
+         first launch). No spinner, no text to read. -->
+    <main id="skeleton" class="grid skel" aria-hidden="true">
+      <section class="panel watch">
+        <h2>Watchlist</h2>
+        <div class="skel-rows">
+          <div class="skel-row"><span class="skeleton w40"></span><span class="skeleton n"></span><span class="skeleton n"></span></div>
+          <div class="skel-row"><span class="skeleton w30"></span><span class="skeleton n"></span><span class="skeleton n"></span></div>
+          <div class="skel-row"><span class="skeleton w40"></span><span class="skeleton n"></span><span class="skeleton n"></span></div>
+          <div class="skel-row"><span class="skeleton w30"></span><span class="skeleton n"></span><span class="skeleton n"></span></div>
+          <div class="skel-row"><span class="skeleton w40"></span><span class="skeleton n"></span><span class="skeleton n"></span></div>
+          <div class="skel-row"><span class="skeleton w30"></span><span class="skeleton n"></span><span class="skeleton n"></span></div>
+        </div>
+      </section>
+      <div class="side">
+        <section class="panel">
+          <h2>Today's alerts</h2>
+          <div class="skel-rows">
+            <span class="skeleton w75"></span>
+            <span class="skeleton w40"></span>
+          </div>
+        </section>
+        <section class="panel">
+          <h2>Events</h2>
+          <div class="skel-rows">
+            <span class="skeleton w60"></span>
+            <span class="skeleton w75"></span>
+            <span class="skeleton w60"></span>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <main id="skeleton-plain" class="blank skel" aria-hidden="true" hidden>
+      <section class="panel skel-card">
+        <span class="skeleton w40"></span>
+        <span class="skeleton"></span>
+        <span class="skeleton"></span>
+        <span class="skeleton w60"></span>
+      </section>
+    </main>
+
+    <main id="blank" class="blank" hidden>
       <img src="vero-mark.png" alt="" class="mark" />
-      <p class="muted" id="blank-text">Opening Vero…</p>
+      <p class="muted" id="blank-text">Vero will open as soon as it can connect.</p>
     </main>
 
     <footer class="foot">

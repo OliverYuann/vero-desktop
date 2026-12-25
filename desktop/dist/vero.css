@@ -312,8 +312,8 @@ input {
 }
 .island[data-state="connecting"] .dot,
 .island[data-state="opening"] .dot {
-  background: var(--accent-electric);
-  animation: pulse 1.2s ease-in-out infinite;
+  background: var(--text-secondary);
+  animation: pulse 1.6s ease-in-out infinite;
 }
 .island[data-state="offline"] .dot {
   background: var(--bearish);

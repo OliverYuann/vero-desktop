@@ -33,9 +33,13 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - id: v
         shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           set -eu
           conf=$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")
@@ -45,7 +49,7 @@ jobs:
           [ "$cargo" = "$conf" ] || { echo "::error::Cargo.toml ($cargo) != tauri.conf.json ($conf)"; exit 1; }
           [ "$pkg" = "$conf" ] || { echo "::error::package.json ($pkg) != tauri.conf.json ($conf)"; exit 1; }
           if [ "${{ github.event_name }}" = "push" ]; then
-            tag="${{ github.ref_name }}"
+            tag="$TAG"
             [ "${tag#v}" = "$conf" ] || { echo "::error::Tag $tag does not match version $conf"; exit 1; }
           fi
           echo "version=$conf" >> "$GITHUB_OUTPUT"
@@ -74,7 +78,9 @@ jobs:
             rust_targets: x86_64-unknown-linux-gnu
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Linux WebView dependencies
         if: runner.os == 'Linux'
@@ -92,16 +98,16 @@ jobs:
             librsvg2-dev \
             patchelf
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch, Dec 22 2026
         with:
           targets: ${{ matrix.rust_targets }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop/src-tauri -> target
           key: ${{ matrix.label }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -221,12 +227,12 @@ jobs:
           done
           echo "installers=$found updater-artifacts=$sigs"
           if [ "$sigs" -eq 0 ]; then
-            echo "::notice::No updater artifacts for ${{ matrix.target }}. Auto-update stays off until desktop/src-tauri/tauri.conf.json sets bundle.createUpdaterArtifacts=true."
+            echo "::notice::No updater artifacts for ${{ matrix.target }}. Auto-update stays off until the build uses desktop/src-tauri/tauri.updater.conf.json (bundle.createUpdaterArtifacts) with TAURI_SIGNING_PRIVATE_KEY and the real public key; see desktop/SIGNING.md section 3."
           fi
           ls -l dist-release
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: vero-desktop-${{ matrix.label }}
           if-no-files-found: error
@@ -241,7 +247,7 @@ jobs:
     permissions:
       contents: write # create the release in this repository; nothing else
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: vero-desktop-*
           merge-multiple: true
@@ -253,7 +259,7 @@ jobs:
           find . -maxdepth 1 -type f ! -name 'checksums.txt' -printf '%f\n' | sort | xargs sha256sum > "$RUNNER_TEMP/checksums.txt"
           mv "$RUNNER_TEMP/checksums.txt" checksums.txt
           cat checksums.txt
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: v${{ needs.preflight.outputs.version }}
           target_commitish: ${{ github.sha }}
