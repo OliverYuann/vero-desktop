@@ -1,0 +1,57 @@
+# Checks what an installed Vero app does with sign-in and full page loads.
+# Compares the released 1.1.0 with the installers of a Release run (RUN_ID).
+name: Check sign-in
+on:
+  push:
+    branches: ["check/**"]
+permissions:
+  contents: read
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          npm i --no-save --prefix check playwright-core@1.56.1
+          mkdir old new
+          gh release download v1.1.0 -R "$GITHUB_REPOSITORY" -p '*setup.exe' -D old
+          gh run download "$(cat check/RUN_ID)" -R "$GITHUB_REPOSITORY" -n vero-desktop-windows-x64 -D new || echo "no new build yet"
+          ls old new
+      - name: "1.1.0"
+        run: |
+          ./old/*setup.exe //S; sleep 5
+          EXE="$(find "$LOCALAPPDATA" -maxdepth 3 -iname 'vero*.exe' ! -iname 'unins*' | head -1)"; echo "$EXE"
+          bash check/run.sh "$EXE" old
+      - name: "new build"
+        if: always()
+        run: |
+          ls new/*setup.exe || exit 0
+          ./new/*setup.exe //S; sleep 6
+          EXE="$(find "$LOCALAPPDATA" -maxdepth 3 -iname 'vero*.exe' ! -iname 'unins*' | head -1)"; echo "$EXE"
+          bash check/run.sh "$EXE" new
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots-windows, path: shots, if-no-files-found: ignore, retention-days: 3 }
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir old new
+          gh release download v1.1.0 -R "$GITHUB_REPOSITORY" -p '*.dmg' -D old
+          gh run download "$(cat check/RUN_ID)" -R "$GITHUB_REPOSITORY" -n vero-desktop-macos-universal -D new || echo "no new build yet"
+          sw_vers
+          for v in old new; do
+            f="$(ls $v/*.dmg 2>/dev/null | head -1)"; [ -n "$f" ] || continue
+            hdiutil attach "$f" -mountpoint /tmp/mnt-$v -nobrowse -quiet; cp -R /tmp/mnt-$v/*.app $v/; hdiutil detach /tmp/mnt-$v -quiet || true
+            echo "== $v"; APP="$(ls -d $v/*.app)"; BIN="$(ls "$APP"/Contents/MacOS/* | head -1)"
+            node check/probe.mjs 8123 > probe-$v.txt 2>&1 & P=$!
+            sleep 1; VERO_APP_URL=http://127.0.0.1:8123 "$BIN" > app-$v.log 2>&1 & A=$!
+            wait $P || true; cat probe-$v.txt; tail -5 app-$v.log; kill $A || true; sleep 2
+          done
