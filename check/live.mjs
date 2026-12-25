@@ -30,7 +30,7 @@ http.createServer(async (q, r) => {
     const a = await fetch(SITE + q.url, { headers: { "user-agent": UA, accept: q.headers.accept || "*/*" }, redirect: "follow" }), type = a.headers.get("content-type") || ""; let body = Buffer.from(await a.arrayBuffer());
     if (/text\/html/.test(type)) { if (!a.ok) say("the site answered", a.status, q.url); body = body.toString().replace(/<head[^>]*>/, (m) => `${m}<script>(${inPage})()</script>`); }
     if (fix && /javascript/.test(type)) { const s = body.toString(), t = s.replace(/(["'`])\/disclaimer\1,(?=(["'`])\/account\2)/, (m) => `${m}"/firm",`); if (t !== s) { patched++; body = t; } }
-    r.writeHead(a.status, { "content-type": type }).end(body);
+    r.writeHead(a.status, { "content-type": type, "cache-control": "no-store" }).end(body);
   } catch (e) { say("could not read", q.url, e.message); r.writeHead(502).end(); }
 }).listen(port, "127.0.0.1", () => say("ready"));
 setTimeout(() => { say(seen ? "stopped: no end after 100 s" : "the app never opened the page"); process.exit(1); }, 100000);
