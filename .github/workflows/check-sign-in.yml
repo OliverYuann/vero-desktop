@@ -11,6 +11,7 @@ env:
   GH_TOKEN: ${{ github.token }}
 jobs:
   windows:
+    if: false
     runs-on: windows-latest
     timeout-minutes: 15
     defaults: { run: { shell: bash } }
@@ -46,16 +47,17 @@ jobs:
           gh release download v1.1.0 -R "$GITHUB_REPOSITORY" -p '*.dmg' -D old
           gh run download "$(cat check/RUN_ID)" -R "$GITHUB_REPOSITORY" -n vero-desktop-macos-universal -D new || echo "no new build yet"
           sw_vers
-          for v in old new; do
+          for v in new; do
             f="$(ls $v/*.dmg 2>/dev/null | head -1)"; [ -n "$f" ] || continue
             hdiutil attach "$f" -mountpoint /tmp/mnt-$v -nobrowse -quiet; cp -R /tmp/mnt-$v/*.app $v/; hdiutil detach /tmp/mnt-$v -quiet || true
             echo "== $v"; APP="$(ls -d $v/*.app)"; BIN="$(ls "$APP"/Contents/MacOS/* | head -1)"
+            case $v in old) Q=8150;; *) Q=8160;; esac; true
             node check/probe.mjs 8123 > probe-$v.txt 2>&1 & P=$!
             sleep 1; VERO_APP_URL=http://127.0.0.1:8123 "$BIN" > app-$v.log 2>&1 & A=$!
             wait $P || true; cat probe-$v.txt; tail -5 app-$v.log; kill $A || true; sleep 2
-            for m in "$v-site-as-it-is" "$v-site-with-the-fix list"; do
-              node check/live.mjs 8140 $m & P=$!
-              sleep 1; VERO_APP_URL=http://127.0.0.1:8140 "$BIN" > app-$v.log 2>&1 & A=$!
+            for m in "$v-site-with-the-fix list" "$v-site-as-it-is"; do Q=$((Q+1))
+              node check/live.mjs $Q $m & P=$!
+              sleep 1; VERO_APP_URL=http://127.0.0.1:$Q "$BIN" > app-$v.log 2>&1 & A=$!
               sleep 9; mkdir -p shots; screencapture -x "shots/${m%% *}.png" || true
               wait $P || true; kill $A || true; sleep 2
             done
